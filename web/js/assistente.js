@@ -20,6 +20,7 @@ function formatarMarkdownParaHTML(texto) {
 
 document.addEventListener("DOMContentLoaded", () => {
     carregarDadosUsuarioESaldo();
+    carregarHistoricoChat();
 
     const chatForm = document.getElementById("chat-form");
     if (chatForm) {
@@ -352,5 +353,27 @@ async function carregarDadosUsuarioESaldo() {
         }
     } catch (e) {
         console.error("Erro ao carregar dados do usuário:", e);
+    }
+}
+
+async function carregarHistoricoChat() {
+    try {
+        const res = await fetch(`/api/chat/historico?_t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.sucesso || !Array.isArray(data.historico) || data.historico.length === 0) return;
+
+        data.historico.forEach((m) => {
+            const rem = String(m.remetente || "").toLowerCase();
+            const tipoBalao = (rem === "user" || rem === "usuario" || rem === "usuário") ? "user" : "bot";
+            const conteudo = tipoBalao === "user"
+                ? formatarMarkdownParaHTML(m.mensagem || "")
+                : formatarMarkdownParaHTML(m.mensagem || "");
+            if (conteudo) {
+                adicionarBalaoMensagem(tipoBalao, conteudo);
+            }
+        });
+    } catch (e) {
+        console.error("Erro ao carregar histórico do chat:", e);
     }
 }

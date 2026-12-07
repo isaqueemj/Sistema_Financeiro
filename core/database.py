@@ -3,6 +3,7 @@ import os
 import re
 import random
 import secrets
+import unicodedata
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from dotenv import load_dotenv
@@ -393,6 +394,11 @@ def iniciar_login_hibrido(identificador: str, senha_plana: str) -> dict:
             return {"sucesso": False, "erro": "Usuário não encontrado com este E-mail ou @Telegram."}
 
         hash_atual = user.senha_hash or ""
+        if hash_atual.startswith("EXPIRED:"):
+            return {
+                "sucesso": False,
+                "erro": "🔒 Sua senha foi expirada pelo administrador. Use 'Esqueci minha senha' ou o link enviado ao seu e-mail para criar uma nova senha."
+            }
         if hash_atual.startswith(("pbkdf2:", "scrypt:", "sha256")):
             senha_ok = check_password_hash(hash_atual, senha_plana)
         else:
@@ -1115,6 +1121,50 @@ def limpar_historico_conversa(usuario_id: int) -> dict:
 # TRANSAÇÕES, RENDAS FIXAS, GASTOS FIXOS E TETOS DE GASTOS
 # =====================================================================
 
+_CATEGORIAS_OFICIAIS_DB = {
+    "alimentacao": "Alimentação",
+    "transporte": "Transporte",
+    "moradia": "Moradia",
+    "lazer": "Lazer",
+    "saude": "Saúde",
+    "educacao": "Educação",
+    "vestuario": "Vestuário",
+    "salario": "Salário",
+    "renda extra": "Renda Extra",
+    "outros": "Outros",
+    "fixas": "Fixas",
+}
+
+
+def _normalizar_texto(texto: str) -> str:
+    if not texto:
+        return ""
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(texto).lower().strip())
+        if unicodedata.category(c) != "Mn"
+    )
+
+
+def _padronizar_categoria(categoria: str, padrao: str = "Outros") -> str:
+    bruta = (categoria or "").strip()
+    if not bruta:
+        return padrao
+    norm = _normalizar_texto(bruta)
+    if norm in _CATEGORIAS_OFICIAIS_DB:
+        return _CATEGORIAS_OFICIAIS_DB[norm]
+    return bruta[0].upper() + bruta[1:]
+
+
+def _resolver_data_inicio_periodo(periodo: str):
+    p = _normalizar_texto(periodo or "mes_atual")
+    agora = datetime.utcnow()
+    if p in ("mes_atual", "mes", "mensal"):
+        return agora.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if p in ("ultimos_30_dias", "30_dias", "30d"):
+        return agora - timedelta(days=30)
+    return None
+
+
 def registrar_transacao(
     usuario_id: int,
     tipo: str,
@@ -1143,7 +1193,7 @@ def registrar_transacao(
 
     db = SessionLocal()
     try:
-        cat_final = (categoria or "Outros").strip().capitalize()
+        cat_final = _padronizar_categoria(categoria, padrao="Outros")
         desc_final = (descricao or cat_final).strip()
         nova = Transacao(
             usuario_id=uid_real,
@@ -1353,7 +1403,7 @@ def criar_gasto_fixo(
             usuario_id=uid_real,
             descricao=str(desc_final).strip(),
             valor=round(float(val_final), 2),
-            categoria=(categoria or "Fixas").strip().capitalize(),
+            categoria=_padronizar_categoria(categoria, padrao="Fixas"),
             dia_vencimento=max(1, min(31, int(dia_final or 10))),
             ativo=1 if bool(ativo_final) else 0
         )
@@ -1459,18 +1509,17 @@ def remover_gasto_fixo(usuario_id: int, gasto_id: int) -> dict:
 
 def salvar_teto_gasto(usuario_id: int, categoria: str, valor_teto: float) -> dict:
     uid_real = garantir_usuario_sincronizado(usuario_id)
-    cat_limpa = (categoria or "").strip()
+    cat_limpa = _padronizar_categoria(categoria, padrao="")
     if not cat_limpa or float(valor_teto) <= 0:
         return {"sucesso": False, "erro": "Informe uma categoria válida e valor maior que zero."}
 
+    alvo_norm = _normalizar_texto(cat_limpa)
     db = SessionLocal()
     try:
-        existente = (
-            db.query(TetoGasto)
-            .filter(TetoGasto.usuario_id == uid_real, func.lower(TetoGasto.categoria) == cat_limpa.lower())
-            .first()
-        )
+        todos_usuario = db.query(TetoGasto).filter(TetoGasto.usuario_id == uid_real).all()
+        existente = next((t for t in todos_usuario if _normalizar_texto(t.categoria) == alvo_norm), None)
         if existente:
+            existente.categoria = cat_limpa
             existente.valor_teto = round(float(valor_teto), 2)
             existente.atualizado_em = datetime.utcnow()
         else:
@@ -1481,7 +1530,7 @@ def salvar_teto_gasto(usuario_id: int, categoria: str, valor_teto: float) -> dic
             )
             db.add(novo)
         db.commit()
-        return {"sucesso": True}
+        return {"sucesso": True, "categoria": cat_limpa}
     except Exception as e:
         db.rollback()
         return {"sucesso": False, "erro": f"Erro ao salvar teto de gastos: {e}"}
@@ -1507,16 +1556,16 @@ def listar_tetos_gastos(usuario_id: int) -> list:
 
         resultado = []
         for t in tetos:
-            alvo = (t.categoria or "").strip().lower()
+            alvo = _normalizar_texto(t.categoria)
             gasto_var = sum(
                 float(tr.valor or 0.0)
                 for tr in transacoes_despesa
-                if (tr.categoria or "").strip().lower() == alvo or alvo in (tr.descricao or "").strip().lower()
+                if _normalizar_texto(tr.categoria) == alvo or (alvo and alvo in _normalizar_texto(tr.descricao))
             )
             gasto_fix = sum(
                 float(fx.valor or 0.0)
                 for fx in fixas_ativas
-                if (fx.categoria or "").strip().lower() == alvo or alvo in (fx.descricao or "").strip().lower()
+                if _normalizar_texto(fx.categoria) == alvo or (alvo and alvo in _normalizar_texto(fx.descricao))
             )
             gasto_atual = round(gasto_var + gasto_fix, 2)
             val_teto = float(t.valor_teto or 0.0)
@@ -1537,19 +1586,16 @@ def listar_tetos_gastos(usuario_id: int) -> list:
 
 def excluir_teto_gasto(usuario_id: int, categoria: str) -> dict:
     uid_real = garantir_usuario_sincronizado(usuario_id)
-    cat_limpa = (categoria or "").strip().lower()
+    alvo_norm = _normalizar_texto(categoria)
     db = SessionLocal()
     try:
-        item = (
-            db.query(TetoGasto)
-            .filter(TetoGasto.usuario_id == uid_real, func.lower(TetoGasto.categoria) == cat_limpa)
-            .first()
-        )
+        todos_usuario = db.query(TetoGasto).filter(TetoGasto.usuario_id == uid_real).all()
+        item = next((t for t in todos_usuario if _normalizar_texto(t.categoria) == alvo_norm), None)
         if not item:
             return {"sucesso": False, "erro": "Teto não encontrado."}
         db.delete(item)
         db.commit()
-        return {"sucesso": True}
+        return {"sucesso": True, "categoria": item.categoria}
     finally:
         db.close()
 
@@ -1687,5 +1733,169 @@ def obter_resumo_financeiro(usuario_id: int, periodo: str = "mes_atual") -> dict
                 "saldos": saldos_evolucao[-15:]
             }
         }
+    finally:
+        db.close()
+
+
+def listar_usuarios_admin() -> list:
+    """
+    Retorna a lista consolidada de usuários cadastrados para auditoria na página /admin,
+    sem expor senhas, tokens ou códigos 2FA (LGPD).
+    """
+    db = SessionLocal()
+    try:
+        rows = db.execute(
+            text("""
+                SELECT
+                    u.id,
+                    u.nome,
+                    u.email,
+                    u.senha_hash,
+                    u.telegram_username,
+                    u.telegram_id,
+                    u.telegram_chat_id,
+                    u.status_2fa,
+                    u.primeiro_login,
+                    u.criado_em,
+                    u.atualizado_em,
+                    (SELECT COUNT(id) FROM transacoes t WHERE t.usuario_id = u.id) AS total_transacoes,
+                    (SELECT COUNT(id) FROM despesas_fixas df WHERE df.usuario_id = u.id)
+                      + (SELECT COUNT(id) FROM receitas_fixas rf WHERE rf.usuario_id = u.id) AS total_fixos
+                FROM usuarios u
+                ORDER BY u.id DESC
+            """)
+        ).fetchall()
+
+        usuarios = []
+        for r in rows:
+            tg_user = (r.telegram_username or "").strip()
+            if tg_user and not tg_user.startswith("@"):
+                tg_user = "@" + tg_user
+            chat_id = str(r.telegram_chat_id or r.telegram_id or "").strip()
+            criado_str = r.criado_em.strftime("%d/%m/%Y %H:%M") if hasattr(r.criado_em, "strftime") else str(r.criado_em or "—")
+            atualizado_str = r.atualizado_em.strftime("%d/%m/%Y %H:%M") if hasattr(r.atualizado_em, "strftime") else str(r.atualizado_em or "—")
+            senha_expirada = str(r.senha_hash or "").startswith("EXPIRED:")
+
+            usuarios.append({
+                "id": int(r.id),
+                "nome": r.nome or "Usuário",
+                "email": r.email or "",
+                "telegram_username": tg_user,
+                "telegram_chat_id": chat_id,
+                "telegram_vinculado": bool(chat_id),
+                "status_2fa": bool(r.status_2fa),
+                "primeiro_login": bool(r.primeiro_login),
+                "senha_expirada": senha_expirada,
+                "criado_em": criado_str,
+                "atualizado_em": atualizado_str,
+                "total_transacoes": int(r.total_transacoes or 0),
+                "total_fixos": int(r.total_fixos or 0),
+                "total_lancamentos": int(r.total_transacoes or 0) + int(r.total_fixos or 0)
+            })
+        return usuarios
+    finally:
+        db.close()
+
+
+def forcar_2fa_pendente_usuario(usuario_id: int) -> dict:
+    """Marca o 2FA do usuário como pendente, exigindo nova verificação no próximo login e no Telegram."""
+    db = SessionLocal()
+    try:
+        user = db.execute(
+            text("SELECT id, nome, email FROM usuarios WHERE id = :uid"),
+            {"uid": int(usuario_id)}
+        ).fetchone()
+        if not user:
+            return {"sucesso": False, "erro": "Usuário não encontrado."}
+
+        db.execute(
+            text("""
+                UPDATE usuarios
+                SET status_2fa = 0,
+                    primeiro_login = 1,
+                    codigo_2fa = NULL,
+                    expiracao_2fa = NULL,
+                    atualizado_em = :agora
+                WHERE id = :uid
+            """),
+            {"uid": int(usuario_id), "agora": datetime.utcnow()}
+        )
+        db.commit()
+        return {"sucesso": True, "id": user.id, "nome": user.nome, "email": user.email}
+    except Exception as e:
+        db.rollback()
+        return {"sucesso": False, "erro": str(e)}
+    finally:
+        db.close()
+
+
+def expirar_senha_usuario(usuario_id: int) -> dict:
+    """Invalida a senha atual do usuário e gera um token seguro de redefinição (24h)."""
+    db = SessionLocal()
+    try:
+        user = db.execute(
+            text("SELECT id, nome, email FROM usuarios WHERE id = :uid"),
+            {"uid": int(usuario_id)}
+        ).fetchone()
+        if not user:
+            return {"sucesso": False, "erro": "Usuário não encontrado."}
+
+        token = secrets.token_urlsafe(32)
+        expira = datetime.utcnow() + timedelta(hours=24)
+        hash_expirado = f"EXPIRED:{secrets.token_hex(12)}"
+
+        db.execute(
+            text("""
+                UPDATE usuarios
+                SET senha_hash = :sh,
+                    token_recuperacao = :tok,
+                    expiracao_recuperacao = :exp,
+                    atualizado_em = :agora
+                WHERE id = :uid
+            """),
+            {"sh": hash_expirado, "tok": token, "exp": expira, "agora": datetime.utcnow(), "uid": int(usuario_id)}
+        )
+        db.commit()
+        return {
+            "sucesso": True,
+            "id": user.id,
+            "nome": user.nome,
+            "email": user.email,
+            "token": token
+        }
+    except Exception as e:
+        db.rollback()
+        return {"sucesso": False, "erro": str(e)}
+    finally:
+        db.close()
+
+
+def desvincular_telegram_usuario(usuario_id: int) -> dict:
+    """Remove o vínculo do Chat ID do Telegram e marca 2FA como pendente."""
+    db = SessionLocal()
+    try:
+        user = db.execute(
+            text("SELECT id, nome, email FROM usuarios WHERE id = :uid"),
+            {"uid": int(usuario_id)}
+        ).fetchone()
+        if not user:
+            return {"sucesso": False, "erro": "Usuário não encontrado."}
+
+        db.execute(
+            text("""
+                UPDATE usuarios
+                SET telegram_id = NULL,
+                    telegram_chat_id = NULL,
+                    status_2fa = 0,
+                    atualizado_em = :agora
+                WHERE id = :uid
+            """),
+            {"uid": int(usuario_id), "agora": datetime.utcnow()}
+        )
+        db.commit()
+        return {"sucesso": True, "id": user.id, "nome": user.nome, "email": user.email}
+    except Exception as e:
+        db.rollback()
+        return {"sucesso": False, "erro": str(e)}
     finally:
         db.close()

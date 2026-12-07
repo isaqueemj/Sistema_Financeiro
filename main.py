@@ -2,6 +2,7 @@
 import os
 import io
 import re
+import hmac
 import socket
 import random
 import base64
@@ -28,9 +29,11 @@ from core.database import (
     obter_usuario_por_id,
     atualizar_configuracoes_usuario,
     gerar_token_mobile,
+    iniciar_2fa_leitura_qrcode,
     validar_e_consumir_token_mobile,
     salvar_mensagem_historico,
     listar_historico_mensagens,
+    limpar_historico_conversa,
     registrar_transacao,
     listar_transacoes,
     excluir_transacao,
@@ -45,11 +48,16 @@ from core.database import (
     obter_resumo_financeiro,
     salvar_teto_gasto, 
     listar_tetos_gastos, 
-    excluir_teto_gasto
+    excluir_teto_gasto,
+    listar_usuarios_admin,
+    forcar_2fa_pendente_usuario,
+    expirar_senha_usuario,
+    desvincular_telegram_usuario,
+    DATABASE_URL
 )
-from core.ia import interpretar_mensagem_financeira
+from core.ia import interpretar_mensagem_financeira, excluir_transacao_por_termo_ou_id
 from core.email_service import enviar_email_codigo_2fa, enviar_email_recuperacao_senha
-from core.telegram_bot import iniciar_bot_telegram_background, obter_username_bot, processar_update_telegram, enviar_mensagem_telegram
+from core.telegram_bot import iniciar_bot_telegram_background, obter_username_bot, processar_update_telegram, enviar_mensagem_telegram, telegram_configurado
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -147,6 +155,8 @@ def index():
 
 @app.route("/pages/<path:filename>")
 def serve_pages(filename):
+    if filename.strip().lower() == "admin.html":
+        return redirect("/admin")
     uid = session.get("user_id") or session.get("usuario_id")
     if not uid:
         return redirect("/")
@@ -347,7 +357,6 @@ def api_me():
 
 
 @app.route("/api/usuario/configuracoes", methods=["PUT", "POST"])
-@app.route("/api/configuracoes", methods=["PUT", "POST"])
 @login_obrigatorio
 def api_atualizar_config():
     dados = request.get_json(silent=True) or {}
@@ -654,6 +663,14 @@ def api_renda_fixa_item(renda_id: int):
     if isinstance(is_active, str):
         is_active = is_active.lower() in ("true", "1", "ativo", "ativa", "sim")
 
+    try:
+        if valor is not None and str(valor).strip() != "":
+            valor = float(str(valor).replace(",", "."))
+        if dia is not None and str(dia).strip() != "":
+            dia = int(dia)
+    except ValueError:
+        return jsonify({"sucesso": False, "erro": "Valor ou dia inválido."}), 400
+
     res = atualizar_renda_fixa(user_id, renda_id, descricao, valor, dia, is_active)
     return jsonify(res), (200 if res.get("sucesso") else 400)
 
@@ -732,6 +749,14 @@ def api_gasto_fixo_item(gasto_id: int):
     is_active = dados.get("is_active") if dados.get("is_active") is not None else dados.get("ativo")
     if isinstance(is_active, str):
         is_active = is_active.lower() in ("true", "1", "ativo", "ativa", "sim")
+
+    try:
+        if valor is not None and str(valor).strip() != "":
+            valor = float(str(valor).replace(",", "."))
+        if dia is not None and str(dia).strip() != "":
+            dia = int(dia)
+    except ValueError:
+        return jsonify({"sucesso": False, "erro": "Valor ou dia de vencimento inválido."}), 400
 
     res = atualizar_gasto_fixo(user_id, gasto_id, descricao, valor, dia, categoria, is_active)
     return jsonify(res), (200 if res.get("sucesso") else 400)
@@ -838,12 +863,6 @@ def api_chat():
         **resposta_ia,
         "resumo": resumo_atualizado
     }), 200
-
-
-@app.route("/pages/teto_gastos.html")
-@login_obrigatorio
-def pagina_teto_gastos():
-    return send_from_directory("web/pages", "teto_gastos.html")
 
 
 @app.route("/api/tetos", methods=["GET", "POST"])
@@ -1080,6 +1099,294 @@ def api_configurar_alerta_teto():
         "percentual": int(percentual),
         "alertas_ativos": alertas_ativos,
         "notificado_telegram": notificado_telegram
+    }), 200
+
+
+@app.route("/api/configuracoes/testar-telegram", methods=["POST"])
+@login_obrigatorio
+def api_testar_telegram():
+    user_id = session.get("user_id") or session.get("usuario_id")
+    dados = request.get_json(silent=True) or {}
+    chat_id = str(dados.get("chat_id") or dados.get("telegram_id") or "").strip()
+
+    if not chat_id:
+        usuario = obter_usuario_por_id(user_id) or {}
+        chat_id = str(usuario.get("telegram_chat_id") or usuario.get("telegram_id") or "").strip()
+
+    if not chat_id:
+        return jsonify({
+            "sucesso": False,
+            "erro": "Nenhum Chat ID do Telegram vinculado. Escaneie o QR Code ou informe seu Chat ID e salve o perfil."
+        }), 400
+
+    enviado = enviar_mensagem_telegram(
+        chat_id,
+        "🔔 *Teste de Conexão — FinanceControl*\n\n"
+        "Seu Telegram está vinculado e recebendo notificações do sistema com sucesso! ✅"
+    )
+    if enviado:
+        return jsonify({"sucesso": True, "mensagem": "✅ Mensagem de teste enviada com sucesso para o seu Telegram!"}), 200
+    return jsonify({
+        "sucesso": False,
+        "erro": "Não foi possível enviar a mensagem. Verifique o Chat ID e se você já iniciou conversa com o bot (/start)."
+    }), 400
+
+
+@app.route("/api/configuracoes/limpar-chat", methods=["POST"])
+@login_obrigatorio
+def api_limpar_chat():
+    user_id = session.get("user_id") or session.get("usuario_id")
+    res = limpar_historico_conversa(user_id)
+    if res.get("sucesso"):
+        return jsonify({"sucesso": True, "mensagem": "Histórico de conversas limpo com sucesso!"}), 200
+    return jsonify({"sucesso": False, "erro": res.get("erro", "Erro ao limpar histórico.")}), 500
+
+
+@app.route("/api/configuracoes/zerar-transacoes", methods=["POST"])
+@login_obrigatorio
+def api_zerar_transacoes():
+    user_id = session.get("user_id") or session.get("usuario_id")
+    db = SessionLocal()
+    try:
+        db.execute(text("DELETE FROM transacoes WHERE usuario_id = :uid"), {"uid": int(user_id)})
+        db.commit()
+        resumo = obter_resumo_financeiro(user_id)
+        return jsonify({
+            "sucesso": True,
+            "mensagem": "Todas as transações variáveis foram removidas com sucesso!",
+            "resumo": resumo
+        }), 200
+    except Exception as e:
+        db.rollback()
+        return jsonify({"sucesso": False, "erro": f"Erro ao zerar transações: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+# ==================== PAINEL DE ADMINISTRAÇÃO (/admin + 2FA ISOLADO) ====================
+
+_ADMIN_2FA_PENDENTE = {}
+
+
+def _obter_credenciais_admin() -> tuple:
+    email_adm = (os.getenv("ADMIN_EMAIL") or os.getenv("SMTP_EMAIL") or "admin@financecontrol.local").strip().lower()
+    senha_adm = (os.getenv("ADMIN_PASSWORD") or "Admin@2026").strip()
+    return email_adm, senha_adm
+
+
+def _mascarar_email_admin(email: str) -> str:
+    if "@" not in (email or ""):
+        return email or ""
+    nome, dominio = email.split("@", 1)
+    visivel = nome[:2] if len(nome) > 2 else nome[:1]
+    return f"{visivel}***@{dominio}"
+
+
+def admin_obrigatorio(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not session.get("is_admin_authenticated"):
+            return jsonify({"sucesso": False, "erro": "Acesso restrito ao administrador. Faça login com 2FA."}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+
+@app.route("/admin", methods=["GET"])
+def pagina_admin():
+    return send_from_directory(os.path.join(WEB_DIR, "pages"), "admin.html")
+
+
+@app.route("/api/admin/status", methods=["GET"])
+def api_admin_status():
+    autenticado = bool(session.get("is_admin_authenticated"))
+    return jsonify({
+        "sucesso": True,
+        "autenticado": autenticado,
+        "admin_email": session.get("admin_email") if autenticado else None
+    }), 200
+
+
+@app.route("/api/admin/login", methods=["POST"])
+def api_admin_login():
+    dados = request.get_json(silent=True) or {}
+    email_informado = (dados.get("email") or "").strip().lower()
+    senha_informada = (dados.get("senha") or "").strip()
+
+    email_adm, senha_adm = _obter_credenciais_admin()
+    email_ok = hmac.compare_digest(email_informado, email_adm)
+    senha_ok = hmac.compare_digest(senha_informada, senha_adm)
+
+    if not (email_ok and senha_ok):
+        return jsonify({"sucesso": False, "erro": "Credenciais de administrador inválidas."}), 401
+
+    codigo = f"{random.randint(100000, 999999)}"
+    _ADMIN_2FA_PENDENTE[email_adm] = {
+        "codigo": codigo,
+        "expira_em": datetime.utcnow() + timedelta(minutes=10),
+        "tentativas": 0
+    }
+    session["admin_2fa_email_pendente"] = email_adm
+    session["is_admin_authenticated"] = False
+    session.modified = True
+
+    envio = enviar_email_codigo_2fa(
+        destinatario=email_adm,
+        nome="Administrador FinanceControl",
+        codigo=codigo
+    )
+    return jsonify({
+        "sucesso": True,
+        "requer_2fa": True,
+        "email_mascarado": _mascarar_email_admin(email_adm),
+        "aviso_smtp": envio.get("aviso")
+    }), 200
+
+
+@app.route("/api/admin/verificar-2fa", methods=["POST"])
+def api_admin_verificar_2fa():
+    dados = request.get_json(silent=True) or {}
+    codigo_digitado = re.sub(r"\D", "", str(dados.get("codigo") or ""))
+    email_adm = session.get("admin_2fa_email_pendente")
+
+    if not email_adm or email_adm not in _ADMIN_2FA_PENDENTE:
+        return jsonify({"sucesso": False, "erro": "Nenhuma verificação 2FA pendente. Faça login novamente."}), 400
+
+    pend = _ADMIN_2FA_PENDENTE[email_adm]
+    if datetime.utcnow() > pend["expira_em"]:
+        _ADMIN_2FA_PENDENTE.pop(email_adm, None)
+        session.pop("admin_2fa_email_pendente", None)
+        return jsonify({"sucesso": False, "erro": "Código 2FA expirado. Solicite um novo código."}), 400
+
+    pend["tentativas"] += 1
+    if pend["tentativas"] > 5:
+        _ADMIN_2FA_PENDENTE.pop(email_adm, None)
+        session.pop("admin_2fa_email_pendente", None)
+        return jsonify({"sucesso": False, "erro": "Muitas tentativas incorretas. Faça login novamente."}), 429
+
+    if not hmac.compare_digest(codigo_digitado, pend["codigo"]):
+        return jsonify({"sucesso": False, "erro": "Código 2FA incorreto. Verifique seu e-mail e tente novamente."}), 401
+
+    _ADMIN_2FA_PENDENTE.pop(email_adm, None)
+    session.pop("admin_2fa_email_pendente", None)
+    session["is_admin_authenticated"] = True
+    session["admin_email"] = email_adm
+    session.modified = True
+
+    return jsonify({"sucesso": True, "admin_email": email_adm}), 200
+
+
+@app.route("/api/admin/reenviar-2fa", methods=["POST"])
+def api_admin_reenviar_2fa():
+    email_adm = session.get("admin_2fa_email_pendente")
+    if not email_adm:
+        return jsonify({"sucesso": False, "erro": "Sessão de verificação expirada. Faça login novamente."}), 400
+
+    novo_codigo = f"{random.randint(100000, 999999)}"
+    _ADMIN_2FA_PENDENTE[email_adm] = {
+        "codigo": novo_codigo,
+        "expira_em": datetime.utcnow() + timedelta(minutes=10),
+        "tentativas": 0
+    }
+    envio = enviar_email_codigo_2fa(
+        destinatario=email_adm,
+        nome="Administrador FinanceControl",
+        codigo=novo_codigo
+    )
+    return jsonify({
+        "sucesso": True,
+        "email_mascarado": _mascarar_email_admin(email_adm),
+        "aviso_smtp": envio.get("aviso")
+    }), 200
+
+
+@app.route("/api/admin/logout", methods=["POST"])
+def api_admin_logout():
+    email_adm = session.pop("admin_2fa_email_pendente", None)
+    if email_adm:
+        _ADMIN_2FA_PENDENTE.pop(email_adm, None)
+    session.pop("is_admin_authenticated", None)
+    session.pop("admin_email", None)
+    session.modified = True
+    return jsonify({"sucesso": True}), 200
+
+
+@app.route("/api/admin/usuarios", methods=["GET"])
+@admin_obrigatorio
+def api_admin_usuarios():
+    usuarios = listar_usuarios_admin()
+    total_usuarios = len(usuarios)
+    total_2fa = sum(1 for u in usuarios if u["status_2fa"])
+    total_telegram = sum(1 for u in usuarios if u["telegram_vinculado"])
+    total_lancamentos = sum(int(u["total_lancamentos"]) for u in usuarios)
+    total_expiradas = sum(1 for u in usuarios if u.get("senha_expirada"))
+
+    db_url_low = str(DATABASE_URL or "").lower()
+    banco_tipo = "MySQL" if "mysql" in db_url_low else ("PostgreSQL" if "postgres" in db_url_low else "SQLite")
+    groq_ok = bool(os.getenv("GROQ_API_KEY", "").strip() and not os.getenv("GROQ_API_KEY", "").startswith("cole_sua_chave"))
+    smtp_ok = bool(os.getenv("SMTP_EMAIL", "").strip() and os.getenv("SMTP_PASSWORD", "").strip() and "seu_email" not in os.getenv("SMTP_EMAIL", ""))
+
+    return jsonify({
+        "sucesso": True,
+        "admin_email": session.get("admin_email"),
+        "sistema": {
+            "banco": banco_tipo,
+            "groq_ativo": groq_ok,
+            "telegram_ativo": telegram_configurado(),
+            "smtp_ativo": smtp_ok
+        },
+        "resumo": {
+            "total_usuarios": total_usuarios,
+            "total_2fa_ativo": total_2fa,
+            "total_telegram_vinculado": total_telegram,
+            "total_lancamentos": total_lancamentos,
+            "total_senhas_expiradas": total_expiradas
+        },
+        "usuarios": usuarios
+    }), 200
+
+
+@app.route("/api/admin/usuarios/<int:usuario_id>/pendente-2fa", methods=["POST"])
+@admin_obrigatorio
+def api_admin_pendente_2fa(usuario_id: int):
+    res = forcar_2fa_pendente_usuario(usuario_id)
+    if not res.get("sucesso"):
+        return jsonify(res), 404
+    return jsonify({
+        "sucesso": True,
+        "mensagem": f"🔐 2FA de {res['nome']} marcado como PENDENTE. Nova verificação será exigida no próximo acesso."
+    }), 200
+
+
+@app.route("/api/admin/usuarios/<int:usuario_id>/expirar-senha", methods=["POST"])
+@admin_obrigatorio
+def api_admin_expirar_senha(usuario_id: int):
+    res = expirar_senha_usuario(usuario_id)
+    if not res.get("sucesso"):
+        return jsonify(res), 404
+
+    base_url = request.host_url.rstrip("/")
+    link_redefinicao = f"{base_url}/?reset_token={res['token']}"
+    envio = enviar_email_recuperacao_senha(
+        destinatario=res["email"],
+        nome=res["nome"],
+        link_redefinicao=link_redefinicao
+    )
+    return jsonify({
+        "sucesso": True,
+        "mensagem": f"🔑 Senha de {res['nome']} expirada! Link de redefinição enviado para {res['email']}.",
+        "aviso_smtp": envio.get("aviso")
+    }), 200
+
+
+@app.route("/api/admin/usuarios/<int:usuario_id>/desvincular-telegram", methods=["POST"])
+@admin_obrigatorio
+def api_admin_desvincular_telegram(usuario_id: int):
+    res = desvincular_telegram_usuario(usuario_id)
+    if not res.get("sucesso"):
+        return jsonify(res), 404
+    return jsonify({
+        "sucesso": True,
+        "mensagem": f"📵 Telegram de {res['nome']} desvinculado e 2FA marcado como pendente."
     }), 200
 
 

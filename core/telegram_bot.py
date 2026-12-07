@@ -389,7 +389,7 @@ def processar_update_telegram(update: dict) -> dict:
     # =========================================================================
     texto_norm = _sem_acentos(texto)
     gatilhos_link = (
-        "link", "/link", "/dashboard", "link do dashboard", "me manda o link",
+        "/link", "/dashboard", "link do dashboard", "me manda o link",
         "manda o link", "link do site", "link do sistema", "acessar dashboard",
         "abrir dashboard", "painel web"
     )

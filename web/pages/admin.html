@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Administração — FinanceControl</title>
+    <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+    <!-- ==================== TELA 1: LOGIN + 2FA DO ADMINISTRADOR ==================== -->
+    <main id="admin-auth-view" class="auth-wrapper">
+        <div class="auth-card">
+            <div class="auth-badge">🛡️ Painel Administrativo • Acesso Restrito</div>
+            <h1>FinanceControl Admin</h1>
+            <p class="auth-subtitle" id="auth-subtitle">
+                Informe suas credenciais de administrador para receber o código de verificação (2FA).
+            </p>
+
+            <div id="admin-auth-alert" class="alert hidden"></div>
+
+            <!-- Etapa 1: E-mail e Senha -->
+            <form id="form-admin-login" class="auth-form">
+                <div class="field">
+                    <label for="admin-email">E-mail de Administrador</label>
+                    <input type="email" id="admin-email" placeholder="admin@exemplo.com" autocomplete="username" required>
+                </div>
+                <div class="field">
+                    <label for="admin-senha">Senha de Administrador</label>
+                    <input type="password" id="admin-senha" placeholder="••••••••" autocomplete="current-password" required>
+                </div>
+                <button type="submit" id="btn-admin-login" class="btn-primary">
+                    Continuar para Verificação 2FA
+                </button>
+            </form>
+
+            <!-- Etapa 2: Código 2FA de 6 dígitos -->
+            <form id="form-admin-2fa" class="auth-form hidden">
+                <p class="otp-info" id="otp-info-text">
+                    Digite o código de 6 dígitos enviado para o e-mail cadastrado:
+                </p>
+                <div class="otp-grid" id="otp-grid">
+                    <input type="text" class="otp-input" maxlength="1" inputmode="numeric" pattern="[0-9]*" required>
+                    <input type="text" class="otp-input" maxlength="1" inputmode="numeric" pattern="[0-9]*" required>
+                    <input type="text" class="otp-input" maxlength="1" inputmode="numeric" pattern="[0-9]*" required>
+                    <input type="text" class="otp-input" maxlength="1" inputmode="numeric" pattern="[0-9]*" required>
+                    <input type="text" class="otp-input" maxlength="1" inputmode="numeric" pattern="[0-9]*" required>
+                    <input type="text" class="otp-input" maxlength="1" inputmode="numeric" pattern="[0-9]*" required>
+                </div>
+                <button type="submit" id="btn-admin-verificar" class="btn-success">
+                    🔐 Verificar Código e Entrar
+                </button>
+                <div class="otp-actions">
+                    <button type="button" id="btn-reenviar-2fa" class="btn-link">Reenviar código</button>
+                    <button type="button" id="btn-voltar-login" class="btn-link">Voltar ao login</button>
+                </div>
+            </form>
+
+            <div class="auth-footer">
+                <a href="/" class="back-link">← Voltar ao FinanceControl</a>
+            </div>
+        </div>
+    </main>
+
+    <!-- ==================== TELA 2: PAINEL DE USUÁRIOS (AUTENTICADO) ==================== -->
+    <div id="admin-panel-view" class="panel-wrapper hidden">
+        <header class="admin-topbar">
+            <div class="brand-area">
+                <span class="brand-icon">🛡️</span>
+                <div>
+                    <h2>FinanceControl • Administração</h2>
+                    <span class="admin-email-tag" id="topbar-admin-email">—</span>
+                </div>
+            </div>
+            <div class="topbar-actions">
+                <button type="button" id="btn-exportar-csv" class="btn-outline">📥 Exportar CSV</button>
+                <button type="button" id="btn-atualizar-admin" class="btn-outline">🔄 Atualizar</button>
+                <button type="button" id="btn-logout-admin" class="btn-danger">🚪 Sair do Admin</button>
+            </div>
+        </header>
+
+        <section class="admin-content">
+            <!-- Saúde do Sistema -->
+            <div class="health-bar" id="health-bar">
+                <span class="health-pill" id="health-banco">🗄️ Banco: ...</span>
+                <span class="health-pill" id="health-groq">🤖 IA Groq: ...</span>
+                <span class="health-pill" id="health-telegram">✈️ Telegram: ...</span>
+                <span class="health-pill" id="health-smtp">📧 E-mail SMTP: ...</span>
+            </div>
+
+            <!-- Feedback de ações administrativas -->
+            <div id="admin-panel-alert" class="alert hidden"></div>
+
+            <!-- KPIs -->
+            <div class="kpi-grid">
+                <div class="kpi-card">
+                    <span class="kpi-label">Total de Usuários</span>
+                    <strong class="kpi-value" id="kpi-total-usuarios">0</strong>
+                </div>
+                <div class="kpi-card kpi-green">
+                    <span class="kpi-label">2FA Verificado</span>
+                    <strong class="kpi-value" id="kpi-2fa-ativo">0</strong>
+                </div>
+                <div class="kpi-card kpi-blue">
+                    <span class="kpi-label">Telegram Vinculado</span>
+                    <strong class="kpi-value" id="kpi-telegram">0</strong>
+                </div>
+                <div class="kpi-card kpi-amber">
+                    <span class="kpi-label">Total de Lançamentos</span>
+                    <strong class="kpi-value" id="kpi-lancamentos">0</strong>
+                </div>
+            </div>
+
+            <!-- Barra de Busca e Filtros -->
+            <div class="toolbar">
+                <input type="text" id="busca-usuarios" class="search-input" placeholder="🔎 Buscar por nome, e-mail, @Telegram ou Chat ID...">
+                <select id="filtro-status" class="filter-select">
+                    <option value="todos">Todos os usuários</option>
+                    <option value="2fa_ok">2FA Verificado</option>
+                    <option value="2fa_pendente">2FA Pendente</option>
+                    <option value="tg_ok">Com Telegram vinculado</option>
+                    <option value="tg_sem">Sem Telegram vinculado</option>
+                    <option value="senha_expirada">Senha Expirada</option>
+                </select>
+                <span class="result-counter" id="contador-resultados">0 registros</span>
+            </div>
+
+            <!-- Tabela de Usuários -->
+            <div class="table-card">
+                <div class="table-responsive">
+                    <table class="users-table">
+                        <thead>
+                            <tr>
+                                <th>#ID</th>
+                                <th>Nome</th>
+                                <th>E-mail</th>
+                                <th>@Telegram</th>
+                                <th>Chat ID</th>
+                                <th>Status 2FA</th>
+                                <th>Senha</th>
+                                <th>Cadastro</th>
+                                <th class="text-right">Lançamentos</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-usuarios">
+                            <tr>
+                                <td colspan="10" class="empty-row">Carregando usuários...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script src="/js/admin.js"></script>
+</body>
+</html>
