@@ -1021,35 +1021,36 @@ def api_configuracoes_perfil():
         dados = request.get_json(silent=True) or {}
         nome = (dados.get("nome") or "").strip()
         telegram_username = (dados.get("telegram_username") or "").strip()
-        telegram_chat_id = (dados.get("telegram_chat_id") or dados.get("chat_id") or dados.get("telegram_id") or "").strip()
-        
+
+        if not nome:
+            return jsonify({"sucesso": False, "erro": "Informe um nome de exibição válido."}), 400
+
         if telegram_username and not telegram_username.startswith(("@", "+")):
             telegram_username = "@" + telegram_username
-            
+
+        # O Chat ID do Telegram é vinculado exclusivamente via QR Code + 2FA (não sobrescrito pelo perfil)
         db.execute(
             text("""
                 UPDATE usuarios 
                 SET nome = :nome, 
                     telegram_username = :tg_user, 
-                    telegram_id = :tg_id, 
-                    telegram_chat_id = :tg_id,
                     atualizado_em = CURRENT_TIMESTAMP
                 WHERE id = :uid
             """),
             {
                 "nome": nome,
                 "tg_user": telegram_username or None,
-                "tg_id": telegram_chat_id or None,
                 "uid": user_id
             }
         )
         db.commit()
-        
+
         # Atualiza o nome armazenado no cache da sessão
         session["user_nome"] = nome
+        session["usuario_nome"] = nome
         session.modified = True
-        
-        return jsonify({"sucesso": True, "mensagem": "Configurações atualizadas com sucesso!"}), 200
+
+        return jsonify({"sucesso": True, "mensagem": "Configurações atualizadas com sucesso!", "nome": nome}), 200
         
     except Exception as e:
         db.rollback()

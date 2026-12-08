@@ -777,9 +777,12 @@ def gerar_relatorio_fixos_texto(usuario_id: int, filtro: str = "ambos") -> str:
     rendas = listar_rendas_fixas(usuario_id)
     linhas = []
 
-    # Conforme solicitado: ao pedir gasto ou renda fixa, retorna os gastos e rendas fixas
-    mostrar_rendas = True
-    mostrar_gastos = True
+    filtro_norm = _normalizar(filtro or "ambos")
+    mostrar_rendas = filtro_norm in ("ambos", "renda", "rendas", "receita", "receitas")
+    mostrar_gastos = filtro_norm in ("ambos", "gasto", "gastos", "despesa", "despesas")
+    if not mostrar_rendas and not mostrar_gastos:
+        mostrar_rendas = True
+        mostrar_gastos = True
 
     if mostrar_rendas:
         total_r = sum(float(r.get("valor") or r.get("amount") or 0.0) for r in rendas if r.get("ativo", True))
@@ -2241,9 +2244,10 @@ def _executar_acao_estruturada(usuario_id: int, texto_original: str, dados: dict
 
     # 4B. CONSULTAR GASTOS FIXOS E/OU RENDAS FIXAS
     elif intencao == "consultar_fixos":
-        escopo = dados.get("termo_busca") or _detectar_escopo_fixo(texto_original) or "ambos"
-        if escopo not in ("gasto", "gastos", "renda", "rendas", "ambos"):
-            escopo = _detectar_escopo_fixo(texto_original) or "ambos"
+        escopo_txt = _detectar_escopo_fixo(texto_original)
+        escopo = escopo_txt or dados.get("termo_busca") or "ambos"
+        if _normalizar(escopo) not in ("gasto", "gastos", "despesa", "despesas", "renda", "rendas", "receita", "receitas", "ambos"):
+            escopo = "ambos"
         return {
             "intencao": "consultar_fixos",
             "transacao_registrada": False,

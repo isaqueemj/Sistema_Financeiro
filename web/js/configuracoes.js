@@ -64,7 +64,7 @@ document.addEventListener("DOMContentLoaded", () => {
     carregarDadosPerfil();
 
     // 2. Formulário de Perfil e Vínculo Telegram (Card 2)
-    const formPerfil = obterElemento("form-configuracoes", "form-perfil", "form-perfil-telegram");
+    const formPerfil = obterElemento("form-config", "form-configuracoes", "form-perfil", "form-perfil-telegram");
     if (formPerfil) {
         formPerfil.addEventListener("submit", salvarConfiguracoesPerfil);
     }
@@ -188,8 +188,8 @@ function obterInputsPerfil() {
         "telegram-username", "input-username", "telegram_username", "input[placeholder*='@']"
     );
     const inputChatId = obterElemento(
-        "conf-telegram-id", "conf-chat-id", "input-chat-id",
-        "telegram-chat-id", "chat-id", "telegram_id", "telegram_chat_id", "input[placeholder*='12345']"
+        "conf-telegram-chat-id", "conf-telegram-id", "conf-chat-id", "input-chat-id",
+        "telegram-chat-id", "chat-id", "telegram_id", "telegram_chat_id", "input[placeholder*='QR Code']"
     );
     return { inputNome, inputEmail, inputUsername, inputChatId };
 }
@@ -281,11 +281,16 @@ async function carregarDadosConfiguracoes() {
 
 async function salvarConfiguracoesPerfil(e) {
     e.preventDefault();
-    const { inputNome, inputUsername, inputChatId } = obterInputsPerfil();
+    const { inputNome, inputUsername } = obterInputsPerfil();
 
     const nome = inputNome ? inputNome.value.trim() : "";
     let telegram_username = inputUsername ? inputUsername.value.trim() : "";
-    const telegram_id = inputChatId ? inputChatId.value.trim() : "";
+
+    if (!nome) {
+        mostrarAlertaCard("config-alert", e.target, "Informe um nome de exibição válido.", "error");
+        if (inputNome) inputNome.focus();
+        return;
+    }
 
     if (telegram_username && !telegram_username.startsWith("@") && !telegram_username.startsWith("+")) {
         telegram_username = "@" + telegram_username;
@@ -300,12 +305,10 @@ async function salvarConfiguracoesPerfil(e) {
     }
 
     try {
-        // Envia exatamente os nomes das colunas da tabela `usuarios`
+        // Envia apenas nome e username; o Chat ID do Telegram é somente leitura (vinculado via QR Code + 2FA)
         const payload = {
             nome,
-            telegram_username,
-            telegram_id,
-            telegram_chat_id: telegram_id
+            telegram_username
         };
 
         let res = await fetch("/api/configuracoes", {
